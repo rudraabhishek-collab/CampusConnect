@@ -1,5 +1,0 @@
-{
-  "imports": {
-    "npm:@supabase/supabase-js": "npm:@supabase/supabase-js@^2.0.0"
-  }
-}

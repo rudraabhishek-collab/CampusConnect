@@ -25,8 +25,8 @@ serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  // Rate Limiting: 60 requests per minute per IP for feed fetching
-  const rateLimitResponse = await limitRate(req, "generate-ical", { limit: 60, windowMs: 60000 });
+  // Rate Limiting: 20 requests per minute per IP for feed fetching
+  const rateLimitResponse = await limitRate(req, "generate-ical", { limit: 20, windowMs: 60000 });
   if (rateLimitResponse) {
     return rateLimitResponse;
   }
@@ -66,7 +66,6 @@ serve(async (req) => {
         "id, title, description, start_date, end_date, event_date, location, created_at, updated_at",
       )
       .eq("club_id", clubId)
-      .is("deleted_at", null)
       .order("start_date", { ascending: true });
 
     if (eventsError) {

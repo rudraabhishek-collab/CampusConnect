@@ -1,4 +1,4 @@
-import { test, expect } from "./analytics-fixture";
+import { test, expect } from "@playwright/test";
 
 test("login page renders correctly", async ({ page }) => {
   await page.goto("/auth");

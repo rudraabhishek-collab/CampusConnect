@@ -1,30 +1,21 @@
-import Bookmark from "lucide-react/dist/esm/icons/bookmark";
-import type { BookmarkType } from "@/lib/bookmarks";
+import { Bookmark } from "lucide-react";
 
 interface BookmarkButtonProps {
-  type: BookmarkType;
-  targetId: string;
-  isBookmarked: boolean;
+  isSaved: boolean;
   isPending: boolean;
   onClick: () => void;
-  className?: string;
 }
 
-export function BookmarkButton({
-  isBookmarked,
-  isPending,
-  onClick,
-  className = "",
-}: BookmarkButtonProps) {
+export function BookmarkButton({ isSaved, isPending, onClick }: BookmarkButtonProps) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={isPending}
-      className={`neu-border neu-press grid h-8 w-8 shrink-0 place-items-center bg-white transition-all duration-300 disabled:cursor-not-allowed disabled:opacity-60 ${className}`}
-      aria-label={isBookmarked ? "Remove bookmark" : "Add bookmark"}
+      className="neu-border neu-press grid h-8 w-8 shrink-0 place-items-center bg-white transition-all duration-300 disabled:cursor-not-allowed disabled:opacity-60"
+      aria-label={isSaved ? "Unsave event" : "Save event"}
     >
-      <Bookmark className="h-4 w-4" fill={isBookmarked ? "black" : "none"} />
+      <Bookmark className="h-4 w-4" fill={isSaved ? "black" : "none"} />
     </button>
   );
 }

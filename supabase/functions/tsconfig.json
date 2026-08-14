@@ -5,8 +5,6 @@
     "lib": ["es2022", "dom"],
     "allowJs": true,
     "skipLibCheck": true,
-    "strict": true,
-    "types": [],
-    "typeRoots": []
+    "strict": true
   }
 }

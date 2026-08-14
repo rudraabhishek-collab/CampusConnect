@@ -1,4 +1,3 @@
-/// <reference path="./commands.d.ts" />
 // ***********************************************************
 // This example support/e2e.ts is processed and
 // loaded automatically before your test files.
@@ -8,8 +7,7 @@
 // ***********************************************************
 
 // Mock Supabase auth to simulate a logged-in user
-
-(Cypress.Commands.add as any)("mockAuth", () => {
+Cypress.Commands.add("mockAuth", () => {
   window.localStorage.setItem(
     "sb-ynhpevfxvtmpfosiclxe-auth-token",
     JSON.stringify({
@@ -25,11 +23,11 @@
   );
 });
 
-(Cypress.Commands.add as any)("mockUnauth", () => {
+Cypress.Commands.add("mockUnauth", () => {
   window.localStorage.removeItem("sb-ynhpevfxvtmpfosiclxe-auth-token");
 });
 
-(Cypress.Commands.add as any)("mockEvents", () => {
+Cypress.Commands.add("mockEvents", () => {
   cy.intercept("GET", "**/rest/v1/events*", {
     statusCode: 200,
     body: [

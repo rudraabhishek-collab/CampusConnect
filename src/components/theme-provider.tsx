@@ -1,19 +1,12 @@
 /* eslint-disable react-refresh/only-export-components */
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-  type MouseEvent,
-} from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { setTheme as setGlobalTheme } from "@/store/globalState";
 
-export type Theme = "light" | "dark" | "system" | "high-contrast";
+export type Theme = "light" | "dark" | "system";
 
 type ThemeContextValue = {
   theme: Theme;
-  toggleTheme: (event?: MouseEvent<HTMLElement> | React.MouseEvent<HTMLElement>) => void;
+  toggleTheme: () => void;
   setTheme: (theme: Theme) => void;
 };
 
@@ -25,20 +18,11 @@ function getStoredTheme(): Theme | null {
   if (typeof window === "undefined") return null;
 
   const stored = window.localStorage.getItem(STORAGE_KEY);
-  return stored === "light" ||
-    stored === "dark" ||
-    stored === "system" ||
-    stored === "high-contrast"
-    ? stored
-    : null;
+  return stored === "light" || stored === "dark" || stored === "system" ? stored : null;
 }
 
 function getPreferredTheme(): Theme {
   if (typeof window === "undefined") return "light";
-
-  if (window.matchMedia("(prefers-contrast: more)").matches) {
-    return "high-contrast";
-  }
 
   if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
     return "dark";
@@ -50,19 +34,12 @@ function getPreferredTheme(): Theme {
 function applyTheme(theme: Theme) {
   if (typeof document === "undefined") return;
 
-  const isHighContrast =
-    theme === "high-contrast" ||
-    (theme === "system" && window.matchMedia("(prefers-contrast: more)").matches);
-
   const isDark =
     theme === "dark" ||
-    (theme === "system" &&
-      !isHighContrast &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches);
+    (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
 
-  document.documentElement.classList.toggle("high-contrast", isHighContrast);
-  document.documentElement.classList.toggle("dark", isDark && !isHighContrast);
-  document.documentElement.style.colorScheme = isHighContrast ? "dark" : isDark ? "dark" : "light";
+  document.documentElement.classList.toggle("dark", isDark);
+  document.documentElement.style.colorScheme = isDark ? "dark" : "light";
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -72,82 +49,42 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const initialTheme = getStoredTheme() ?? getPreferredTheme();
     setThemeState(initialTheme);
     applyTheme(initialTheme);
+    setGlobalTheme(initialTheme);
   }, []);
 
   useEffect(() => {
     applyTheme(theme);
     window.localStorage.setItem(STORAGE_KEY, theme);
+    setGlobalTheme(theme);
 
     if (theme === "system") {
-      const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-      const contrastQuery = window.matchMedia("(prefers-contrast: more)");
+      const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
       const handleChange = () => applyTheme("system");
 
-      colorSchemeQuery.addEventListener("change", handleChange);
-      contrastQuery.addEventListener("change", handleChange);
-      return () => {
-        colorSchemeQuery.removeEventListener("change", handleChange);
-        contrastQuery.removeEventListener("change", handleChange);
-      };
+      mediaQuery.addEventListener("change", handleChange);
+      return () => mediaQuery.removeEventListener("change", handleChange);
     }
   }, [theme]);
 
-  const toggleTheme = (event?: MouseEvent<HTMLElement> | React.MouseEvent<HTMLElement>) => {
-    const nextTheme =
-      theme === "light"
-        ? "dark"
-        : theme === "dark"
-          ? "high-contrast"
-          : theme === "high-contrast"
-            ? "system"
-            : "light";
-
-    const isSupported = typeof document !== "undefined" && "startViewTransition" in document;
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    if (!isSupported || prefersReducedMotion || !event) {
-      setThemeState(nextTheme);
-      return;
-    }
-
-    const x = event.clientX;
-    const y = event.clientY;
-
-    const endRadius = Math.hypot(
-      Math.max(x, window.innerWidth - x),
-      Math.max(y, window.innerHeight - y),
-    );
-
-    const doc = document as Document & {
-      startViewTransition: (callback: () => void) => { ready: Promise<void> };
+  // Sync theme changes across browser tabs/windows
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY && event.newValue) {
+        const newTheme = event.newValue as Theme;
+        if (newTheme === "light" || newTheme === "dark" || newTheme === "system") {
+          setThemeState(newTheme);
+        }
+      }
     };
 
-    const transition = doc.startViewTransition(() => {
-      setThemeState(nextTheme);
-      applyTheme(nextTheme);
-    });
-
-    transition.ready.then(() => {
-      document.documentElement.animate(
-        [
-          { clipPath: `circle(0px at ${x}px ${y}px)` },
-          { clipPath: `circle(${endRadius}px at ${x}px ${y}px)` },
-        ],
-        {
-          duration: 500,
-          easing: "ease-in-out",
-          pseudoElement: "::view-transition-new(root)",
-        },
-      );
-    });
-  };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
 
   const value = useMemo(
     () => ({
       theme,
-      toggleTheme,
+      toggleTheme: () => setThemeState((current) => (current === "dark" ? "light" : "dark")),
       setTheme: (nextTheme: Theme) => setThemeState(nextTheme),
     }),
     [theme],

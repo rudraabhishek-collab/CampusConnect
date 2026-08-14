@@ -1,1 +1,0 @@
-DynamicEventPoster.tsx

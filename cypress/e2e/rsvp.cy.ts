@@ -186,34 +186,19 @@ describe("RSVP Flow", () => {
       cy.wait("@getEvent");
     });
 
-    it("should show share section", () => {
+    it("should show share buttons", () => {
       cy.contains("Share with Friends").should("be.visible");
     });
 
-    it("should open share menu and show Twitter share option", () => {
-      cy.contains("Share with Friends")
-        .parent()
-        .within(() => {
-          cy.contains("Share").click();
-        });
-      cy.contains("Twitter/X").should("be.visible");
+    it("should show Twitter share button", () => {
+      cy.contains("Twitter").should("be.visible");
     });
 
-    it("should open share menu and show LinkedIn share option", () => {
-      cy.contains("Share with Friends")
-        .parent()
-        .within(() => {
-          cy.contains("Share").click();
-        });
+    it("should show LinkedIn share button", () => {
       cy.contains("LinkedIn").should("be.visible");
     });
 
-    it("should open share menu and show WhatsApp share option", () => {
-      cy.contains("Share with Friends")
-        .parent()
-        .within(() => {
-          cy.contains("Share").click();
-        });
+    it("should show WhatsApp share button", () => {
       cy.contains("WhatsApp").should("be.visible");
     });
   });

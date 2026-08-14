@@ -1,42 +1,20 @@
-import { useEffect, useState, useRef, useMemo } from "react";
-import { createClient } from "@/lib/supabase/client";
-import type { User, RealtimeChannel } from "@supabase/supabase-js";
-import { useTypingIndicator } from "@/hooks/useTypingIndicator";
+import { Button } from "@/components/ui/button";
+import { useWebRTC } from "@/components/VideoCall/WebRTCProvider";
 import {
-  generateECDHKeypair,
-  exportPublicKey,
-  exportPrivateKey,
-  importPublicKey,
-  importPrivateKey,
+  decryptMessage,
   deriveSharedSecret,
   encryptMessage,
-  decryptMessage,
+  exportPrivateKey,
+  exportPublicKey,
+  generateECDHKeypair,
+  importPrivateKey,
+  importPublicKey,
 } from "@/lib/crypto";
+import { createClient } from "@/lib/supabase/client";
+import type { RealtimeChannel, User } from "@supabase/supabase-js";
+import { AlertTriangle, Lock, RefreshCw, Search, Send, ShieldCheck, Video } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
-import Send from "lucide-react/dist/esm/icons/send";
-import Search from "lucide-react/dist/esm/icons/search";
-import Lock from "lucide-react/dist/esm/icons/lock";
-import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
-import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
-import Smile from "lucide-react/dist/esm/icons/smile";
-import Languages from "lucide-react/dist/esm/icons/languages";
-import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
-import Send from "lucide-react/dist/esm/icons/send";
-import Search from "lucide-react/dist/esm/icons/search";
-import Lock from "lucide-react/dist/esm/icons/lock";
-import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
-import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
-import Smile from "lucide-react/dist/esm/icons/smile";
-import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import EmojiPicker from "emoji-picker-react";
-import RichLinkCard from "./RichLinkCard";
-import { EmptyState } from "@/components/EmptyState";
-import { LinkPreview } from "./LinkPreview";
-import { TypingBubble } from "./TypingBubble";
-import { extractFirstUrl } from "@/lib/extractUrls";
-import { getBlockedUserIds, validateDirectMessageSend } from "@/lib/userBlockUtils";
 
 interface Profile {
   id: string;
@@ -52,13 +30,13 @@ interface Message {
   encrypted_content: string;
   iv: string;
   created_at: string;
-  read_at: string | null;
   content?: string;
   decryptFailed?: boolean;
 }
 
 export default function ChatBox() {
   const supabase = createClient();
+  const { startCall } = useWebRTC();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [filteredProfiles, setFilteredProfiles] = useState<Profile[]>([]);
@@ -79,22 +57,7 @@ export default function ChatBox() {
   } | null>(null);
   const [sharedKeys, setSharedKeys] = useState<Record<string, CryptoKey>>({});
 
-  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  // Stable per-conversation presence channel name:
-  // sort the two participant IDs so both sides derive the same channel key
-  const typingChannelName = useMemo(() => {
-    if (!currentUser?.id || !activeRecipient?.id) return "";
-    const ids = [currentUser.id, activeRecipient.id].sort().join("_");
-    return `chat_typing:${ids}`;
-  }, [currentUser?.id, activeRecipient?.id]);
-
-  const { typingUsers, broadcastTyping, clearTyping } = useTypingIndicator(
-    typingChannelName,
-    currentUser?.id ?? "",
-    currentUser?.user_metadata?.full_name ?? currentUser?.email?.split("@")[0] ?? "Someone",
-  );
 
   // 1. Initialize user and their cryptographic keys
   useEffect(() => {
@@ -138,6 +101,7 @@ export default function ChatBox() {
           const { error } = await supabase.from("user_public_keys").upsert({
             user_id: user.id,
             public_key: pubJwk,
+            updated_at: new Date().toISOString(),
           });
 
           if (error) {
@@ -164,7 +128,6 @@ export default function ChatBox() {
       if (initializingKeys || !currentUser) return;
       setLoadingProfiles(true);
       try {
-        const blockedIds = await getBlockedUserIds(currentUser.id);
         const { data, error } = await supabase
           .from("profiles")
           .select("id, full_name, avatar_url, college")
@@ -172,9 +135,8 @@ export default function ChatBox() {
           .order("full_name", { ascending: true });
 
         if (error) throw error;
-        const availableProfiles = (data || []).filter((p) => !blockedIds.has(p.id));
-        setProfiles(availableProfiles);
-        setFilteredProfiles(availableProfiles);
+        setProfiles(data || []);
+        setFilteredProfiles(data || []);
       } catch (err) {
         console.error("Failed to load profiles:", err);
         toast.error("Failed to load direct messaging contacts.");
@@ -302,146 +264,83 @@ export default function ChatBox() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // 5b. Mark received messages as read
-  const markMessagesAsRead = async () => {
-    if (!currentUser || !activeRecipient) return;
-
-    const unreadIds = messages
-      .filter((m) => m.receiver_id === currentUser.id && !m.read_at)
-      .map((m) => m.id);
-
-    if (unreadIds.length === 0) return;
-
-    try {
-      const { error } = await supabase
-        .from("direct_messages")
-        .update({ read_at: new Date().toISOString() })
-        .in("id", unreadIds);
-
-      if (error) throw error;
-
-      setMessages((prev) =>
-        prev.map((m) =>
-          unreadIds.includes(m.id) ? { ...m, read_at: new Date().toISOString() } : m,
-        ),
-      );
-    } catch (err) {
-      console.error("Failed to mark messages as read:", err);
-    }
-  };
-
-  useEffect(() => {
-    if (!messages.length || !currentUser) return;
-
-    const hasUnread = messages.some((m) => m.receiver_id === currentUser.id && !m.read_at);
-
-    if (!hasUnread) return;
-
-    const container = messagesContainerRef.current;
-    if (!container) return;
-
-    const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
-
-    if (isAtBottom) {
-      markMessagesAsRead();
-    }
-  }, [messages, currentUser, activeRecipient]);
-
   // 6. Subscribing to real-time updates for direct messages
-  const channelRef = useRef<RealtimeChannel | null>(null);
-
   useEffect(() => {
     if (!activeRecipient || !currentUser || !userKeys) return;
 
-    let cancelled = false;
-    const MAX_RETRIES = 3;
-
-    const cleanup = async () => {
-      if (channelRef.current) {
-        await supabase.removeChannel(channelRef.current);
-        channelRef.current = null;
-      }
-    };
-
-    const setupSubscription = async (attempt = 0) => {
-      await cleanup();
-      if (cancelled) return;
-
+    const setupSubscription = async () => {
+      // Ensure we have active recipient's public key
       const { data: keyData } = await supabase
         .from("user_public_keys")
         .select("public_key")
         .eq("user_id", activeRecipient.id)
         .maybeSingle();
 
-      if (!keyData || cancelled) return;
+      if (!keyData) return;
 
       const sharedKey = await getSharedKey(activeRecipient.id, keyData.public_key);
-      if (!sharedKey || cancelled) return;
+      if (!sharedKey) return;
 
       const channel = supabase
-        .channel(`chat_messages_${activeRecipient.id}_${Date.now()}`)
+        .channel(`chat_messages_${activeRecipient.id}`)
         .on(
           "postgres_changes",
-          { event: "INSERT", schema: "public", table: "direct_messages" },
+          {
+            event: "INSERT",
+            schema: "public",
+            table: "direct_messages",
+          },
           async (payload) => {
             const newMsg = payload.new as Message;
+
+            // Check if the message belongs to the current open chat
             const isFromActiveChat =
               (newMsg.sender_id === currentUser.id && newMsg.receiver_id === activeRecipient.id) ||
               (newMsg.sender_id === activeRecipient.id && newMsg.receiver_id === currentUser.id);
 
-            if (!isFromActiveChat) return;
-
-            try {
-              const plainText = await decryptMessage(
-                newMsg.encrypted_content,
-                newMsg.iv,
-                sharedKey,
-              );
-              setMessages((prev) => {
-                if (prev.some((m) => m.id === newMsg.id)) return prev;
-                return [...prev, { ...newMsg, content: plainText, decryptFailed: false }];
-              });
-            } catch (err) {
-              console.warn("Real-time decryption failure:", err);
-              setMessages((prev) => {
-                if (prev.some((m) => m.id === newMsg.id)) return prev;
-                return [
-                  ...prev,
-                  {
-                    ...newMsg,
-                    content:
-                      "[Unable to decrypt - security key was rotated or reset on this device]",
-                    decryptFailed: true,
-                  },
-                ];
-              });
+            if (isFromActiveChat) {
+              try {
+                const plainText = await decryptMessage(
+                  newMsg.encrypted_content,
+                  newMsg.iv,
+                  sharedKey,
+                );
+                setMessages((prev) => {
+                  if (prev.some((m) => m.id === newMsg.id)) return prev;
+                  return [...prev, { ...newMsg, content: plainText, decryptFailed: false }];
+                });
+              } catch (err) {
+                console.warn("Real-time decryption failure:", err);
+                setMessages((prev) => {
+                  if (prev.some((m) => m.id === newMsg.id)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      ...newMsg,
+                      content:
+                        "[Unable to decrypt - security key was rotated or reset on this device]",
+                      decryptFailed: true,
+                    },
+                  ];
+                });
+              }
             }
           },
         )
-        .subscribe((status, err) => {
-          if (cancelled) return;
-          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-            console.warn(`Channel subscription failed (attempt ${attempt + 1}):`, err);
-            if (attempt < MAX_RETRIES) {
-              setTimeout(() => setupSubscription(attempt + 1), 1000 * (attempt + 1));
-            } else {
-              toast.error("Real-time chat connection failed. Please refresh.");
-            }
-          }
-        });
+        .subscribe();
 
-      if (!cancelled) {
-        channelRef.current = channel;
-      } else {
-        await supabase.removeChannel(channel);
-      }
+      return channel;
     };
 
-    setupSubscription();
+    let subscriptionChannel: RealtimeChannel | null = null;
+    setupSubscription().then((channel) => {
+      subscriptionChannel = channel || null;
+    });
 
     return () => {
-      cancelled = true;
-      cleanup();
+      if (subscriptionChannel) {
+        supabase.removeChannel(subscriptionChannel);
+      }
     };
   }, [activeRecipient?.id, currentUser, userKeys]);
 
@@ -449,16 +348,8 @@ export default function ChatBox() {
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputMessage.trim() || !activeRecipient || !currentUser || !userKeys) return;
-    clearTyping();
 
     try {
-      // Execute validation check: Throw 403 error if receiver blocked sender or sender blocked receiver
-      const validation = await validateDirectMessageSend(currentUser.id, activeRecipient.id);
-      if (!validation.allowed) {
-        toast.error(validation.error || "403 Forbidden: Direct messaging is blocked.");
-        return;
-      }
-
       const { data: keyData } = await supabase
         .from("user_public_keys")
         .select("public_key")
@@ -478,7 +369,6 @@ export default function ChatBox() {
 
       const textToSend = inputMessage;
       setInputMessage("");
-      clearTyping();
 
       // Encrypt message on client side
       const { ciphertext, iv } = await encryptMessage(textToSend, sharedKey);
@@ -530,6 +420,7 @@ export default function ChatBox() {
       const { error } = await supabase.from("user_public_keys").upsert({
         user_id: currentUser.id,
         public_key: pubJwk,
+        updated_at: new Date().toISOString(),
       });
 
       if (error) throw error;
@@ -565,7 +456,7 @@ export default function ChatBox() {
   return (
     <div className="mx-auto max-w-6xl p-4">
       {/* Page Header */}
-      <div className="mb-6 border-2 border-black bg-[#ffde00] p-4 text-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
+      <div className="mb-6 border-2 border-black bg-brand-yellow-bright p-4 text-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
         <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
           <div>
             <h1 className="font-display text-2xl font-black uppercase tracking-wider sm:text-3xl">
@@ -595,7 +486,7 @@ export default function ChatBox() {
       <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
         {/* Contacts Sidebar */}
         <div className="flex flex-col border-2 border-black bg-white shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:bg-black dark:border-cream md:col-span-4">
-          <div className="border-b-2 border-black p-3 dark:border-cream bg-[#f3f4f6] dark:bg-zinc-900">
+          <div className="border-b-2 border-black p-3 dark:border-cream bg-brand-gray-base-100 dark:bg-zinc-900">
             <div className="relative flex items-center">
               <Search className="absolute left-3 h-4 w-4 text-gray-500" />
               <input
@@ -612,27 +503,9 @@ export default function ChatBox() {
             {loadingProfiles ? (
               <div className="py-8 text-center font-mono text-xs">Loading students...</div>
             ) : filteredProfiles.length === 0 ? (
-              <EmptyState
-                illustrationType={searchQuery ? "no-results" : "no-messages"}
-                title={searchQuery ? "No students found" : "Your inbox is quiet"}
-                description={
-                  searchQuery
-                    ? "Try a different name, college, or keyword."
-                    : "Find a student to start a conversation."
-                }
-                actionButton={
-                  searchQuery ? (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery("")}
-                      className="neu-border neu-press bg-black px-4 py-2 font-mono text-xs font-bold uppercase text-white"
-                    >
-                      Clear search
-                    </button>
-                  ) : undefined
-                }
-                className="border-0 px-3 py-8 shadow-none"
-              />
+              <div className="py-8 text-center font-mono text-xs text-gray-500">
+                No students found.
+              </div>
             ) : (
               <div className="space-y-1.5">
                 {filteredProfiles.map((profile) => {
@@ -688,17 +561,27 @@ export default function ChatBox() {
                     {activeRecipient.college || "No College Listed"}
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5 border border-black bg-cream px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-black">
-                  <Lock size={10} />
-                  Session Secure
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      if (activeRecipient) {
+                        startCall(activeRecipient.id, activeRecipient.full_name || "Club Member");
+                      }
+                    }}
+                    className="flex items-center gap-1.5 border-2 border-black bg-yellow-300 px-3 py-1 font-mono text-[10px] font-bold uppercase text-black hover:bg-black hover:text-white transition-all shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:shadow-none active:translate-x-0.5 active:translate-y-0.5"
+                  >
+                    <Video size={12} />
+                    Call
+                  </button>
+                  <div className="flex items-center gap-1.5 border border-black bg-cream px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-black">
+                    <Lock size={10} />
+                    Session Secure
+                  </div>
                 </div>
               </div>
 
               {/* Messages Area */}
-              <div
-                ref={messagesContainerRef}
-                className="flex-1 h-[420px] overflow-y-auto bg-slate-50 dark:bg-zinc-950 p-4 space-y-3"
-              >
+              <div className="flex-1 h-[420px] overflow-y-auto bg-slate-50 dark:bg-zinc-950 p-4 space-y-3">
                 {recipientKeyError ? (
                   <div className="flex h-full items-center justify-center p-4">
                     <div className="max-w-md border-2 border-black bg-yellow-50 p-6 text-center text-black shadow-md">
@@ -745,96 +628,14 @@ export default function ChatBox() {
                                 : "bg-white text-black dark:bg-zinc-800 dark:text-cream dark:shadow-[2px_2px_0px_0px_rgba(255,255,255,0.15)]"
                             }`}
                           >
-                            <div className="whitespace-pre-wrap font-sans text-sm font-medium">
-                              {msg.content?.split(/(https?:\/\/[^\s]+)/g).map((part, i) => {
-                                if (part.match(/https?:\/\/[^\s]+/)) {
-                                  return <RichLinkCard key={i} url={part} />;
-                                }
-                                return <span key={i}>{part}</span>;
-                              })}
-                            </div>
                             <p className="whitespace-pre-wrap font-sans text-sm font-medium">
                               {msg.content}
                             </p>
-                            {/* Link Preview — rendered below message text if a URL is detected */}
-                            {(() => {
-                              const previewUrl = extractFirstUrl(msg.content ?? "");
-                              return previewUrl ? (
-                                <LinkPreview url={previewUrl} isMe={isMe} />
-                              ) : null;
-                            })()}
                             <div className="mt-1.5 flex items-center justify-between gap-4 font-mono text-[9px] uppercase opacity-60">
-                              <div className="flex items-center gap-2">
-                                <span>{time}</span>
-                                <button
-                                  onClick={async () => {
-                                    if (!msg.content) return;
-                                    try {
-                                      const res = await supabase.functions.invoke(
-                                        "translate-message",
-                                        {
-                                          body: {
-                                            message_id: msg.id,
-                                            target_language:
-                                              navigator.language.split("-")[0] || "en",
-                                            text: msg.content,
-                                          },
-                                        },
-                                      );
-                                      if (res.data?.translated_text) {
-                                        toast.success(res.data.translated_text, { duration: 5000 });
-                                      }
-                                    } catch (e) {
-                                      toast.error("Translation failed");
-                                    }
-                                  }}
-                                  className="flex items-center gap-1 hover:text-black dark:hover:text-white transition-colors"
-                                  title="Translate Message"
-                                >
-                                  <Languages size={10} />
-                                  Translate
-                                </button>
-                              </div>
+                              <span>{time}</span>
                               <span className="flex items-center gap-0.5">
-                                {isMe ? (
-                                  msg.read_at ? (
-                                    <span
-                                      className="flex items-center gap-0.5 text-blue-600"
-                                      title="Read"
-                                    >
-                                      <svg width="14" height="10" viewBox="0 0 14 10" fill="none">
-                                        <path
-                                          d="M1 5.5L4 8.5L9 1"
-                                          stroke="currentColor"
-                                          strokeWidth="2"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                        <path
-                                          d="M6 5.5L9 8.5L13 1"
-                                          stroke="currentColor"
-                                          strokeWidth="2"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                      </svg>
-                                    </span>
-                                  ) : (
-                                    <span className="flex items-center gap-0.5" title="Sent">
-                                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
-                                        <path
-                                          d="M1 5L4 8L9 1"
-                                          stroke="currentColor"
-                                          strokeWidth="2"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                        />
-                                      </svg>
-                                    </span>
-                                  )
-                                ) : (
-                                  <Lock size={8} />
-                                )}
+                                <Lock size={8} />
+                                E2EE
                               </span>
                             </div>
                           </div>
@@ -850,7 +651,7 @@ export default function ChatBox() {
               {!recipientKeyError && (
                 <form
                   onSubmit={handleSendMessage}
-                  className="border-t-2 border-black p-3 bg-white dark:bg-zinc-900 dark:border-cream flex flex-col gap-2"
+                  className="border-t-2 border-black p-3 bg-white dark:bg-zinc-900 dark:border-cream flex gap-2"
                 >
                   <input
                     type="text"
@@ -859,25 +660,6 @@ export default function ChatBox() {
                     placeholder="Type a secure message..."
                     className="flex-1 border-2 border-black px-3 py-2 font-mono text-sm focus:outline-none dark:bg-zinc-800 dark:border-cream dark:text-cream"
                   />
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="outline"
-                        className="h-10 w-10 border-2 border-black bg-yellow-300 text-black neu-border neu-press"
-                      >
-                        <Smile className="h-4 w-4" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent side="top" align="end" className="p-0 border-2 border-black">
-                      <EmojiPicker
-                        onEmojiClick={(emojiData) =>
-                          setInputMessage((prev) => prev + emojiData.emoji)
-                        }
-                      />
-                    </PopoverContent>
-                  </Popover>
                   <Button
                     type="submit"
                     size="icon"
@@ -885,48 +667,6 @@ export default function ChatBox() {
                   >
                     <Send className="h-4 w-4" />
                   </Button>
-                  {/* Typing indicator — visible only when someone else is typing */}
-                  <TypingBubble typingUsers={typingUsers} />
-
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={inputMessage}
-                      onChange={(e) => {
-                        setInputMessage(e.target.value);
-                        broadcastTyping();
-                      }}
-                      onFocus={broadcastTyping}
-                      placeholder="Type a secure message..."
-                      className="flex-1 border-2 border-black px-3 py-2 font-mono text-sm focus:outline-none dark:bg-zinc-800 dark:border-cream dark:text-cream"
-                    />
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="outline"
-                          className="h-10 w-10 border-2 border-black bg-yellow-300 text-black neu-border neu-press"
-                        >
-                          <Smile className="h-4 w-4" />
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent side="top" align="end" className="p-0 border-2 border-black">
-                        <EmojiPicker
-                          onEmojiClick={(emojiData) =>
-                            setInputMessage((prev) => prev + emojiData.emoji)
-                          }
-                        />
-                      </PopoverContent>
-                    </Popover>
-                    <Button
-                      type="submit"
-                      size="icon"
-                      className="h-10 w-10 border-2 border-black bg-lime text-black neu-border neu-press"
-                    >
-                      <Send className="h-4 w-4" />
-                    </Button>
-                  </div>
                 </form>
               )}
             </>

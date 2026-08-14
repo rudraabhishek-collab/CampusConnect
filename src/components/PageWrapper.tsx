@@ -1,29 +1,19 @@
-import React, { useLayoutEffect } from "react";
-import { motion, useReducedMotion } from "framer-motion";
-import { pageTransitionTransition } from "@/lib/animations";
+import React from "react";
+import { motion } from "framer-motion";
 
 interface PageWrapperProps {
   children: React.ReactNode;
 }
 
 export function PageWrapper({ children }: PageWrapperProps) {
-  const prefersReduced = useReducedMotion();
-
-  useLayoutEffect(() => {
-    window.scrollTo(0, 0);
-  }, []);
-
   return (
-    <motion.main
-      id="main-content"
-      tabIndex={-1}
-      className="outline-none"
-      initial={prefersReduced ? { opacity: 1, y: 0 } : { opacity: 0, y: 10 }}
+    <motion.div
+      initial={{ opacity: 0, y: 15 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={prefersReduced ? { opacity: 1, y: 0 } : { opacity: 0, y: -10 }}
-      transition={prefersReduced ? { duration: 0 } : pageTransitionTransition}
+      exit={{ opacity: 0, y: -15 }}
+      transition={{ duration: 0.2, ease: "easeInOut" }}
     >
       {children}
-    </motion.main>
+    </motion.div>
   );
 }

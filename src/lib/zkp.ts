@@ -1,17 +1,13 @@
-// @ts-expect-error - snarkjs does not ship with official typescript definitions
-import type { Groth16Proof, PublicSignals } from "snarkjs";
+// @ts-expect-error: snarkjs has no types
+import * as snarkjs from "snarkjs";
 
 export interface VoteProof {
-  proof: Groth16Proof;
-  publicSignals: PublicSignals;
+  proof: Record<string, unknown>;
+  publicSignals: string[];
 }
 
 /**
  * Generates a Zero-Knowledge Proof (ZKP) in the browser for a vote.
- *
- * Requires compiled Circom artifacts to exist at the expected paths.
- * See `scripts/compile-zkp.sh` and `supabase/functions/verify-vote/circuits/`
- * for build instructions.
  *
  * @param secret The user's secret membership token.
  * @param electionId The ID of the election being voted in.
@@ -23,23 +19,24 @@ export async function generateVoteProof(
   electionId: string | number,
   voteChoice: string | number,
 ): Promise<VoteProof> {
+  // In a real implementation, the secret would be hashed or formatted as required by the circuit.
+  // The WASM and ZKEY files should be served statically (e.g., in the public directory).
   const wasmFile = "/zkp/vote.wasm";
   const zkeyFile = "/zkp/vote_final.zkey";
 
-  const input = { secret, electionId, voteChoice };
+  // The input to the circuit. Must match the signals defined in the Circom circuit.
+  const input = {
+    secret,
+    electionId,
+    voteChoice,
+  };
 
   try {
-    // @ts-expect-error - snarkjs does not ship with official typescript definitions
-    const snarkjs = await import("snarkjs");
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, wasmFile, zkeyFile);
+
     return { proof, publicSignals };
   } catch (error) {
     console.error("Failed to generate vote ZKP:", error);
-    if (error instanceof Error && error.message.includes("ENOENT")) {
-      throw new Error(
-        "ZKP circuit artifacts not found. Run `bash scripts/compile-zkp.sh` to generate vote.wasm and vote_final.zkey in the public/zkp directory.",
-      );
-    }
     throw new Error("Proof generation failed. Ensure your membership token is valid.");
   }
 }

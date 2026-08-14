@@ -1,20 +1,21 @@
-import { useNavigate, useBlocker } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
-import { DeleteAccountModal } from "@/components/DeleteAccountModal";
 import { SiteShell } from "@/components/site/SiteShell";
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import Camera from "lucide-react/dist/esm/icons/camera";
-import Check from "lucide-react/dist/esm/icons/check";
-import Loader2 from "lucide-react/dist/esm/icons/loader-2";
-import X from "lucide-react/dist/esm/icons/x";
-import Plus from "lucide-react/dist/esm/icons/plus";
-import CreditCard from "lucide-react/dist/esm/icons/credit-card";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
+import { useTheme } from "@/components/theme-provider";
+import { Camera, Loader2, UploadCloud, X, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { createClient } from "@/lib/supabase/client";
+import { createClient, getSupabaseUrl } from "@/lib/supabase/client";
 
+import { Progress } from "@/components/ui/progress";
 import { OptimizedImage } from "@/components/media/OptimizedImage";
-import { Switch } from "@/components/ui/switch";
-import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 
 import type { User } from "@supabase/supabase-js";
 import { useQuery } from "@/hooks/useReactQueryReplacement";
@@ -22,10 +23,6 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   profileSchema,
-  ProfileUpdateAllowlistSchema,
-  normalizeProfileHandle,
-  PROFILE_HANDLE_PATTERN,
-  HANDLE_UNAVAILABLE_MESSAGE,
   AVATAR_THEMES,
   type ProfileFormValues,
   type AvatarThemeId,
@@ -38,8 +35,6 @@ import {
   FormControl,
   FormMessage,
 } from "@/components/ui/form";
-import { ImageCropUpload } from "@/components/ImageCropUpload";
-import { AutoTaggingSettings } from "@/components/AutoTaggingSettings";
 
 const FONT_SIZE_KEY = "campusconnect-font-size";
 
@@ -53,16 +48,6 @@ const FONT_SIZE_MIN = 12;
 const FONT_SIZE_MAX = 24;
 const FONT_SIZE_DEFAULT = 16;
 const FONT_SIZE_STEP = 1;
-
-type HandleAvailability = "idle" | "checking" | "available" | "taken" | "error";
-
-const HANDLE_CHECK_DEBOUNCE_MS = 500;
-
-function isHandleLocallyValid(handle: string) {
-  const normalized = normalizeProfileHandle(handle);
-
-  return normalized.length >= 2 && PROFILE_HANDLE_PATTERN.test(normalized);
-}
 
 function useFontSize() {
   const [fontSize, setFontSizeState] = useState<number>(() => {
@@ -90,14 +75,8 @@ export default function SettingsPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [handleAvailability, setHandleAvailability] = useState<HandleAvailability>("idle");
-  const [personalEmail, setPersonalEmail] = useState("");
-  const [isTransitioning, setIsTransitioning] = useState(false);
-  const [handleFeedback, setHandleFeedback] = useState<string | null>(null);
-  const handleCheckTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [borderThickness, setBorderThickness] = useState(4);
-  const [borderRadius, setBorderRadius] = useState(8);
-  const [isThemeDrawerOpen, setIsThemeDrawerOpen] = useState(false);
+  const [borderThickness, setBorderThickness] = useState(2);
+  const [borderRadius, setBorderRadius] = useState(0);
   const { fontSize, increment, decrement, reset } = useFontSize();
 
   // --- Skills tags state ---
@@ -114,7 +93,7 @@ export default function SettingsPage() {
     skillInputRef.current?.focus();
   };
 
-  const handleSkillKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleSkillKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
       handleAddSkill();
@@ -133,11 +112,10 @@ export default function SettingsPage() {
         setUser(user);
       }
     });
-  }, []);
-  useEffect(() => {
+
     // Load appearance settings from localStorage
-    const savedThickness = localStorage.getItem("theme-border-thickness");
-    const savedRadius = localStorage.getItem("theme-border-radius");
+    const savedThickness = localStorage.getItem("border-thickness");
+    const savedRadius = localStorage.getItem("border-radius");
 
     if (savedThickness) {
       const thickness = parseInt(savedThickness, 10);
@@ -170,173 +148,8 @@ export default function SettingsPage() {
     enabled: !!user?.id,
   });
 
-  interface UserBadge {
-    id: string;
-    user_id: string;
-    badge_name: string;
-    awarded_at: string;
-  }
-
-  const { data: badges = [] } = useQuery({
-    queryKey: ["user_badges", user?.id],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("user_badges")
-        .select("*")
-        .eq("user_id", user?.id);
-      if (error) throw error;
-      return (data || []) as UserBadge[];
-    },
-    enabled: !!user?.id,
-  });
-
-  const { data: latestExportJob, refetch: refetchExportJob } = useQuery({
-    queryKey: ["latest_export_job", user?.id],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("data_export_jobs")
-        .select("*")
-        .eq("user_id", user?.id)
-        .order("requested_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      return data;
-    },
-    enabled: !!user?.id,
-  });
-
-  const [isExporting, setIsExporting] = useState(false);
-  const handleRequestDataTakeout = async () => {
-    if (!user) return;
-    setIsExporting(true);
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      // Only require the function name if we configure standard supabase client or we use fetch.
-      // We will use fetch since the existing code uses it.
-      // Note: we can also use supabase.functions.invoke.
-      const { error } = await supabase.functions.invoke("request-data-takeout");
-      if (error) throw error;
-      toast.success("Your data export is being prepared! You will receive an email shortly.");
-      refetchExportJob();
-    } catch (error: any) {
-      toast.error(error.message || "Failed to request data takeout");
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
-  const handleAlumniTransition = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !personalEmail.trim()) return;
-    setIsTransitioning(true);
-    try {
-      const { error: authError } = await supabase.auth.updateUser({
-        email: personalEmail.trim(),
-      });
-      if (authError) throw authError;
-
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .update({
-          role: "alumni",
-          alumni_transitioned_at: new Date().toISOString(),
-        })
-        .eq("id", user.id);
-
-      if (profileError) throw profileError;
-
-      toast.success(
-        "Alumni transition initiated! A confirmation link has been sent to your new email. Please confirm it to complete the authentication change.",
-      );
-      refetch();
-    } catch (err: any) {
-      toast.error(err.message || "Failed to initiate alumni transition.");
-    } finally {
-      setIsTransitioning(false);
-    }
-  };
-
-  const [isWalletDownloading, setIsWalletDownloading] = useState(false);
-
-  const handleAddToAppleWallet = async () => {
-    if (!user) return;
-    setIsWalletDownloading(true);
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const response = await fetch(
-        `${getSupabaseUrl()}/functions/v1/generate-wallet-pass?type=apple&passType=id`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${session?.access_token}`,
-          },
-        },
-      );
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || "Failed to generate Apple Wallet pass");
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "id-card.pkpass";
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-      toast.success("Wallet pass downloaded successfully!");
-    } catch (error: unknown) {
-      toast.error(error instanceof Error ? error.message : "Failed to download Wallet pass");
-    } finally {
-      setIsWalletDownloading(false);
-    }
-  };
-
-  const handleAddToGoogleWallet = async () => {
-    if (!user) return;
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const response = await fetch(
-        `${getSupabaseUrl()}/functions/v1/generate-wallet-pass?type=google&passType=id`,
-        {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${session?.access_token}`,
-          },
-        },
-      );
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || "Failed to generate Google Wallet pass");
-      }
-
-      const data = await response.json();
-      if (data.url) {
-        window.open(data.url, "_blank");
-        toast.success("Google Wallet link opened!");
-      } else {
-        throw new Error("No URL returned");
-      }
-    } catch (error: unknown) {
-      toast.error(error instanceof Error ? error.message : "Failed to generate Google Wallet pass");
-    }
-  };
-
   const form = useForm<ProfileFormValues>({
-    resolver: zodResolver(profileSchema) as any,
-    mode: "onChange",
-    reValidateMode: "onChange",
+    resolver: zodResolver(profileSchema),
     defaultValues: {
       avatarTheme: "",
       firstName: "",
@@ -346,41 +159,8 @@ export default function SettingsPage() {
       bio: "",
       linkedinUrl: "",
       phoneNumber: "",
-      role: "student",
     },
   });
-  const {
-    formState: { isDirty, isValid, errors },
-  } = form;
-  const blocker = useBlocker(isDirty);
-  useEffect(() => {
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!isDirty) return;
-
-      event.preventDefault();
-      event.returnValue = "";
-    };
-
-    window.addEventListener("beforeunload", handleBeforeUnload);
-
-    return () => {
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-    };
-  }, [isDirty]);
-  useEffect(() => {
-    if (blocker.state !== "blocked") return;
-
-    const shouldLeave = window.confirm("You have unsaved changes. Are you sure you want to leave?");
-
-    if (shouldLeave) {
-      blocker.proceed();
-    } else {
-      blocker.reset();
-    }
-  }, [blocker]);
-  useEffect(() => {
-    return () => clearPendingHandleCheck();
-  }, []);
 
   useEffect(() => {
     if (user) {
@@ -399,7 +179,6 @@ export default function SettingsPage() {
         bio: profile?.bio || "",
         linkedinUrl: profile?.linkedin_url || "",
         phoneNumber: profile?.phone_number || "",
-        role: (profile?.role as any) || "student",
       });
       // Hydrate skills from profile (text[])
       if (Array.isArray(profile?.skills)) {
@@ -407,91 +186,6 @@ export default function SettingsPage() {
       }
     }
   }, [profile, user, form]);
-
-  const clearPendingHandleCheck = () => {
-    if (handleCheckTimeoutRef.current) {
-      clearTimeout(handleCheckTimeoutRef.current);
-      handleCheckTimeoutRef.current = null;
-    }
-  };
-
-  const validateHandleAvailability = async (rawHandle: string) => {
-    const handle = normalizeProfileHandle(rawHandle);
-
-    clearPendingHandleCheck();
-
-    if (!isHandleLocallyValid(handle)) {
-      setHandleAvailability("idle");
-      setHandleFeedback(null);
-      return false;
-    }
-
-    if (!user?.id) {
-      setHandleAvailability("idle");
-      setHandleFeedback(null);
-      return false;
-    }
-
-    if (profile?.handle && handle.toLowerCase() === String(profile.handle).toLowerCase()) {
-      setHandleAvailability("available");
-      setHandleFeedback("This handle is available");
-      form.clearErrors("handle");
-      return true;
-    }
-
-    setHandleAvailability("checking");
-    setHandleFeedback("Checking handle availability...");
-
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("id")
-      .eq("handle", handle)
-      .neq("id", user.id)
-      .maybeSingle();
-
-    if (error) {
-      console.error(error);
-      setHandleAvailability("error");
-      setHandleFeedback("Unable to verify handle right now. Please try again.");
-      form.setError("handle", {
-        type: "validate",
-        message: "Unable to verify handle right now. Please try again.",
-      });
-      return false;
-    }
-
-    if (data?.id) {
-      setHandleAvailability("taken");
-      setHandleFeedback(HANDLE_UNAVAILABLE_MESSAGE);
-      form.setError("handle", {
-        type: "validate",
-        message: HANDLE_UNAVAILABLE_MESSAGE,
-      });
-      return false;
-    }
-
-    setHandleAvailability("available");
-    setHandleFeedback("This handle is available");
-    form.clearErrors("handle");
-    return true;
-  };
-
-  const scheduleHandleAvailabilityCheck = (handle: string) => {
-    clearPendingHandleCheck();
-
-    if (!isHandleLocallyValid(handle)) {
-      setHandleAvailability("idle");
-      setHandleFeedback(null);
-      return;
-    }
-
-    setHandleAvailability("checking");
-    setHandleFeedback("Checking handle availability...");
-
-    handleCheckTimeoutRef.current = setTimeout(() => {
-      validateHandleAvailability(handle);
-    }, HANDLE_CHECK_DEBOUNCE_MS);
-  };
 
   const onSubmit = async (values: ProfileFormValues) => {
     setIsSaving(true);
@@ -501,34 +195,20 @@ export default function SettingsPage() {
         return;
       }
 
-      const isHandleAvailable = await validateHandleAvailability(values.handle);
-
-      if (!isHandleAvailable) {
-        toast.error(HANDLE_UNAVAILABLE_MESSAGE);
-        return;
-      }
-
       // Update profiles table (including skills text[])
       const dedupedSkills = [...new Set(skills.map((s) => s.trim()).filter(Boolean))];
-
-      // 1. Build dirty payload and strictly validate against allowlist
-      const rawPayload = {
-        avatar_theme: values.avatarTheme || null,
-        first_name: values.firstName,
-        last_name: values.lastName,
-        handle: values.handle,
-        bio: values.bio || null,
-        linkedin_url: values.linkedinUrl || null,
-        phone_number: values.phoneNumber || null,
-        skills: dedupedSkills,
-      };
-
-      const safeData = ProfileUpdateAllowlistSchema.parse(rawPayload);
-
-      // 2. Perform database update with safeData ONLY
       const { error: profileError } = await supabase
         .from("profiles")
-        .update(safeData)
+        .update({
+          avatar_theme: values.avatarTheme || null,
+          first_name: values.firstName,
+          last_name: values.lastName,
+          handle: values.handle,
+          bio: values.bio || null,
+          linkedin_url: values.linkedinUrl || null,
+          phone_number: values.phoneNumber || null,
+          skills: dedupedSkills,
+        })
         .eq("id", user.id);
 
       if (profileError) throw profileError;
@@ -557,48 +237,27 @@ export default function SettingsPage() {
   const currentLastName = form.watch("lastName");
   const currentFullName = `${currentFirstName} ${currentLastName}`.trim();
   const currentAvatarTheme = form.watch("avatarTheme");
-  const currentHandle = form.watch("handle");
-  const isHandleCheckBlocking =
-    handleAvailability === "checking" ||
-    handleAvailability === "taken" ||
-    (handleAvailability === "error" &&
-      normalizeProfileHandle(currentHandle || "") !==
-        normalizeProfileHandle(profile?.handle || ""));
-  const isSubmitDisabled = isSaving || isProfileLoading || !isValid || isHandleCheckBlocking;
 
   const handleBorderThicknessChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = parseInt(e.target.value, 10);
     setBorderThickness(value);
     document.documentElement.style.setProperty("--border-thickness", `${value}px`);
-    localStorage.setItem("theme-border-thickness", String(value));
+    localStorage.setItem("border-thickness", String(value));
   };
 
   const handleBorderRadiusChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = parseInt(e.target.value, 10);
     setBorderRadius(value);
     document.documentElement.style.setProperty("--border-radius", `${value}px`);
-    localStorage.setItem("theme-border-radius", String(value));
+    localStorage.setItem("border-radius", String(value));
   };
 
-  useEffect(() => {
-    const normalizedCurrent = normalizeProfileHandle(currentHandle || "");
-    const normalizedSaved = normalizeProfileHandle(profile?.handle || "");
-
-    if (!normalizedCurrent || normalizedCurrent === normalizedSaved) {
-      clearPendingHandleCheck();
-      setHandleAvailability(normalizedCurrent ? "available" : "idle");
-      setHandleFeedback(normalizedCurrent ? "This is your current handle" : null);
-      return;
-    }
-
-    if (!isHandleLocallyValid(normalizedCurrent)) {
-      clearPendingHandleCheck();
-      setHandleAvailability("idle");
-      setHandleFeedback(null);
-    }
-  }, [currentHandle, profile?.handle]);
-
-  const pStats = profile as Record<string, any> | null;
+  interface ProfileStats {
+    lastActivityAt?: string;
+    welcomeSource?: string;
+    processedClaimCommentIds?: number[];
+  }
+  const pStats = profile as typeof profile & ProfileStats;
 
   if (isProfileLoading && !profile) {
     return (
@@ -661,50 +320,6 @@ export default function SettingsPage() {
               onSelect={(id) => form.setValue("avatarTheme", id, { shouldDirty: true })}
             />
 
-            <div className="mb-6 border-2 border-black bg-lime/10 p-4 font-mono text-sm">
-              <p className="font-bold text-black uppercase mb-2">Unlocked Badges</p>
-              {badges.length === 0 ? (
-                <p className="text-xs text-gray-500 font-bold uppercase">
-                  No badges unlocked yet. Keep exploring the campus!
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {badges.map((b) => (
-                    <span
-                      key={b.id}
-                      title={b.badge_name}
-                      className="bg-black text-lime neu-border px-3 py-1 font-mono text-xs font-bold uppercase tracking-wider animate-bounce"
-                    >
-                      🏅 {b.badge_name}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <p className="font-bold text-black uppercase mb-2">Digital ID Wallet Passes</p>
-              <p className="text-xs text-gray-700 mb-4">
-                Add your CampusConnect Digital ID Card to your mobile device wallet.
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={handleAddToAppleWallet}
-                  disabled={isWalletDownloading}
-                  className="neu-border flex items-center gap-2 bg-white px-4 py-2 font-bold uppercase transition-all hover:scale-105 active:scale-95 disabled:opacity-50"
-                >
-                  <CreditCard className="h-4 w-4" />
-                  {isWalletDownloading ? "Adding..." : "Add to Apple Wallet"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddToGoogleWallet}
-                  className="neu-border flex items-center gap-2 bg-white px-4 py-2 font-bold uppercase transition-all hover:scale-105 active:scale-95"
-                >
-                  <CreditCard className="h-4 w-4" />
-                  Add to Google Wallet
-                </button>
-              </div>
-            </div>
-
             <Form {...form}>
               <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -756,53 +371,13 @@ export default function SettingsPage() {
                         Handle
                       </FormLabel>
                       <FormControl>
-                        <div className="relative">
-                          <input
-                            {...field}
-                            placeholder="username"
-                            aria-invalid={!!errors.handle || handleAvailability === "taken"}
-                            aria-describedby="handle-feedback handle-error"
-                            onChange={(event) => {
-                              field.onChange(event);
-                              scheduleHandleAvailabilityCheck(event.target.value);
-                            }}
-                            onBlur={(event) => {
-                              field.onBlur();
-                              validateHandleAvailability(event.target.value);
-                            }}
-                            className="w-full border-0 border-b-2 border-black bg-transparent px-1 py-2 pr-8 font-mono text-sm outline-none focus:bg-lime/40"
-                          />
-                          <span className="absolute right-1 top-1/2 -translate-y-1/2">
-                            {handleAvailability === "checking" ? (
-                              <Loader2
-                                className="h-4 w-4 animate-spin text-black/60"
-                                aria-label="Checking handle"
-                              />
-                            ) : handleAvailability === "available" && !errors.handle ? (
-                              <Check
-                                className="h-4 w-4 text-green-700"
-                                aria-label="Handle available"
-                              />
-                            ) : null}
-                          </span>
-                        </div>
+                        <input
+                          {...field}
+                          placeholder="username"
+                          className="w-full border-0 border-b-2 border-black bg-transparent px-1 py-2 font-mono text-sm outline-none focus:bg-lime/40"
+                        />
                       </FormControl>
-                      {handleFeedback && !errors.handle ? (
-                        <p
-                          id="handle-feedback"
-                          className={`font-mono text-xs ${
-                            handleAvailability === "available"
-                              ? "text-green-700"
-                              : "text-muted-foreground"
-                          }`}
-                        >
-                          {handleFeedback}
-                        </p>
-                      ) : null}
-                      <FormMessage
-                        id="handle-error"
-                        className="font-mono text-xs text-destructive"
-                      />
+                      <FormMessage className="font-mono text-xs text-destructive" />
                     </FormItem>
                   )}
                 />
@@ -883,7 +458,7 @@ export default function SettingsPage() {
                 {/* ── Skills Tags Editor ── */}
                 <div className="space-y-2 pt-2">
                   <p className="eyebrow font-bold text-black">Skills</p>
-                  <p className="font-mono text-xs text-muted-foreground">
+                  <p className="font-mono text-xs text-gray-500 dark:text-gray-300">
                     Add skills to power matchmaking — press Enter or click{" "}
                     <span className="font-bold">+</span> to add.
                   </p>
@@ -915,9 +490,7 @@ export default function SettingsPage() {
                     <input
                       ref={skillInputRef}
                       value={skillInput}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                        setSkillInput(e.target.value)
-                      }
+                      onChange={(e: ChangeEvent<HTMLInputElement>) => setSkillInput(e.target.value)}
                       onKeyDown={handleSkillKeyDown}
                       placeholder="e.g. React, Python, UI Design…"
                       className="flex-1 border-0 border-b-2 border-black bg-transparent px-1 py-2 font-mono text-sm outline-none focus:bg-lime/40"
@@ -936,7 +509,7 @@ export default function SettingsPage() {
                 <div className="flex justify-end pt-4">
                   <button
                     type="submit"
-                    disabled={isSubmitDisabled}
+                    disabled={isSaving || isProfileLoading}
                     className="neu-border neu-press flex items-center gap-2 bg-black px-4 py-2 font-mono text-xs font-bold uppercase text-cream disabled:opacity-50"
                   >
                     {isSaving ? (
@@ -955,46 +528,78 @@ export default function SettingsPage() {
 
           <Panel title="Appearance">
             <div className="space-y-6">
-              {/* Theme Toggle */}
               <div className="space-y-2">
                 <label className="eyebrow font-bold text-black dark:text-cream">Theme Mode</label>
-
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <label className="eyebrow font-bold text-black dark:text-cream">
-                      Dark Mode
-                    </label>
-
-                    <p className="font-mono text-xs text-muted-foreground">
-                      Toggle between light and dark theme
-                    </p>
-                  </div>
-
-                  <ThemeToggle theme={theme} setTheme={setTheme} />
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setTheme("light")}
+                    className={`neu-border neu-press px-4 py-2 font-mono text-xs font-bold uppercase ${
+                      theme === "light"
+                        ? "bg-black text-cream dark:bg-cream dark:text-black"
+                        : "bg-white text-black hover:bg-lime dark:bg-brand-gray-base-800 dark:text-cream"
+                    }`}
+                  >
+                    ☀️ Light
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme("dark")}
+                    className={`neu-border neu-press px-4 py-2 font-mono text-xs font-bold uppercase ${
+                      theme === "dark"
+                        ? "bg-black text-cream dark:bg-cream dark:text-black"
+                        : "bg-white text-black hover:bg-lime dark:bg-brand-gray-base-800 dark:text-cream"
+                    }`}
+                  >
+                    🌙 Dark
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme("system")}
+                    className={`neu-border neu-press px-4 py-2 font-mono text-xs font-bold uppercase ${
+                      theme === "system"
+                        ? "bg-black text-cream dark:bg-cream dark:text-black"
+                        : "bg-white text-black hover:bg-lime dark:bg-brand-gray-base-800 dark:text-cream"
+                    }`}
+                  >
+                    💻 System
+                  </button>
                 </div>
+                <p className="font-mono text-xs text-gray-500 dark:text-gray-300">
+                  Select your preferred color theme or match system settings
+                </p>
               </div>
 
-              {/* Theme Customizer Trigger */}
               <div className="space-y-2">
-                <label className="eyebrow font-bold text-black dark:text-cream">
-                  Theme Customizer
-                </label>
-                <p className="font-mono text-xs text-muted-foreground mb-2">
-                  Adjust border thickness and radius dynamically.
+                <label className="eyebrow font-bold">Border Thickness: {borderThickness}px</label>
+                <input
+                  type="range"
+                  min="1"
+                  max="8"
+                  value={borderThickness}
+                  onChange={handleBorderThicknessChange}
+                  className="w-full cursor-pointer accent-black"
+                />
+                <p className="font-mono text-xs text-gray-500 dark:text-gray-300">
+                  Controls the width of borders throughout the app (1px - 8px)
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setIsThemeDrawerOpen(true)}
-                  className="neu-border neu-press flex items-center gap-2 bg-black px-4 py-2 font-mono text-xs font-bold uppercase text-cream"
-                >
-                  ⚙ Theme Customizer
-                </button>
+              </div>
+
+              <div className="space-y-2">
+                <label className="eyebrow font-bold">Border Radius: {borderRadius}px</label>
+                <input
+                  type="range"
+                  min="0"
+                  max="32"
+                  value={borderRadius}
+                  onChange={handleBorderRadiusChange}
+                  className="w-full cursor-pointer accent-black"
+                />
+                <p className="font-mono text-xs text-gray-500 dark:text-gray-300">
+                  Controls the roundness of corners (0px - 32px)
+                </p>
               </div>
             </div>
-          </Panel>
-
-          <Panel title="Language Preferences">
-            <LanguageSwitcher />
           </Panel>
 
           <Panel title="Text Size">
@@ -1032,246 +637,28 @@ export default function SettingsPage() {
             <Toggle label="New certificates" />
           </Panel>
 
-          <Panel title="Auto-Tagging (Facial Recognition)">
-            <AutoTaggingSettings user={user} />
-          </Panel>
-
-          <Panel title="Privacy / Account">
-            <div className="space-y-4">
-              <div>
-                <h3 className="font-bold text-black uppercase mb-1">Download My Data</h3>
-                <p className="font-mono text-xs text-muted-foreground">
-                  Request a copy of all your personal data (RSVPs, posts, comments, etc.). This
-                  process runs in the background. You will receive an email with a secure download
-                  link when it's ready.
-                </p>
-              </div>
-
-              {latestExportJob?.status === "processing" || latestExportJob?.status === "pending" ? (
-                <div className="flex items-center gap-2 p-3 bg-lime/20 border-2 border-black">
-                  <Loader2 className="h-4 w-4 animate-spin text-black" />
-                  <span className="font-mono text-sm font-bold uppercase">
-                    Your export is being prepared...
-                  </span>
-                </div>
-              ) : latestExportJob?.status === "completed" &&
-                new Date(latestExportJob.expires_at) > new Date() ? (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 p-3 bg-green-100 border-2 border-black">
-                    <Check className="h-4 w-4 text-green-700" />
-                    <span className="font-mono text-sm font-bold uppercase text-green-800">
-                      Export Ready
-                    </span>
-                  </div>
-                  <p className="font-mono text-xs text-black">
-                    Please check your email for the download link, or request a new one.
-                  </p>
-                  <button
-                    onClick={handleRequestDataTakeout}
-                    disabled={isExporting}
-                    className="neu-border neu-press bg-black px-4 py-2 font-mono text-xs font-bold uppercase text-cream disabled:opacity-50"
-                  >
-                    {isExporting ? "Requesting..." : "Request New Export"}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={handleRequestDataTakeout}
-                  disabled={isExporting}
-                  className="neu-border neu-press bg-black px-4 py-2 font-mono text-xs font-bold uppercase text-cream disabled:opacity-50"
-                >
-                  {isExporting ? (
-                    <span className="flex items-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin" /> Requesting...
-                    </span>
-                  ) : (
-                    "Download My Data"
-                  )}
-                </button>
-              )}
-            </div>
-          </Panel>
-
-          {profile?.role !== "alumni" && (
-            <Panel title="Alumni Account Transition" tone="bg-[#e0f2fe]">
-              <div className="space-y-4">
-                <p className="font-mono text-xs text-gray-700">
-                  Graduating soon? Transition your account to an Alumni status. This allows you to
-                  retain your profile using a personal email address (like Gmail) after your
-                  university email is deactivated.
-                </p>
-                <div className="bg-amber-50 border-2 border-black p-3 font-mono text-[10px] text-amber-800">
-                  ⚠️ Note: A 3-month grace period begins immediately, during which you will retain
-                  full student capabilities. After 3 months, you will be restricted from RSVPing to
-                  student-only events or holding active club executive roles.
-                </div>
-                <form onSubmit={handleAlumniTransition} className="space-y-4">
-                  <div className="space-y-1">
-                    <label htmlFor="personalEmail" className="eyebrow font-bold text-black">
-                      New Personal Email Address
-                    </label>
-                    <input
-                      id="personalEmail"
-                      type="email"
-                      required
-                      placeholder="your.name@gmail.com"
-                      value={personalEmail}
-                      onChange={(e) => setPersonalEmail(e.target.value)}
-                      className="w-full border-2 border-black bg-white px-3 py-2 font-mono text-sm outline-none focus:bg-lime/20"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isTransitioning || !personalEmail}
-                    className="neu-border neu-press bg-[#0284c7] hover:bg-[#0369a1] text-white px-4 py-2 font-mono text-xs font-bold uppercase disabled:opacity-50"
-                  >
-                    {isTransitioning ? "Transitioning..." : "Transition Account to Alumni"}
-                  </button>
-                </form>
-              </div>
-            </Panel>
-          )}
-
-          {profile?.role === "alumni" && (
-            <Panel title="Alumni Account Status" tone="bg-[#f0fdf4]">
-              <div className="space-y-3 font-mono text-xs text-gray-700">
-                <p className="font-bold text-emerald-800 flex items-center gap-1.5">
-                  ✓ Alumni Status Active
-                </p>
-                <p>
-                  Transitioned on:{" "}
-                  <strong>
-                    {profile.alumni_transitioned_at
-                      ? new Date(profile.alumni_transitioned_at).toLocaleDateString()
-                      : "Recently"}
-                  </strong>
-                </p>
-                {profile.alumni_transitioned_at && (
-                  <p>
-                    Grace Period Status:{" "}
-                    {new Date(profile.alumni_transitioned_at).getTime() + 90 * 24 * 60 * 60 * 1000 >
-                    Date.now() ? (
-                      <span className="text-blue-700 font-bold">
-                        Active (Student privileges remain for summer handover)
-                      </span>
-                    ) : (
-                      <span className="text-gray-500 font-bold">
-                        Expired (Standard Alumni restrictions active)
-                      </span>
-                    )}
-                  </p>
-                )}
-              </div>
-            </Panel>
-          )}
-
           <Panel title="Danger zone" tone="bg-red-50">
-            <div className="space-y-4">
-              <p className="font-mono text-xs text-red-700 font-bold uppercase">
-                ⚠️ Danger Zone: Account Deletion (GDPR Right to be Forgotten)
-              </p>
-              <p className="font-mono text-xs text-muted-foreground">
-                This will permanently delete your account, your profile, your event RSVPs, your
-                waitlist positions, and clean up any personal files. Your forum posts will be
-                anonymized, and transaction records will be scrubbed of PII but retained for
-                financial audits.
-              </p>
-              <button
-                onClick={() => setConfirmOpen(true)}
-                className="neu-border neu-press bg-red-600 hover:bg-red-700 px-4 py-2 font-mono text-xs font-bold uppercase text-white"
-              >
-                Delete account
-              </button>
-            </div>
+            <button
+              onClick={() => setConfirmOpen(true)}
+              className="neu-border neu-press bg-brand-blue-dark px-4 py-2 font-mono text-xs font-bold uppercase text-white"
+            >
+              Delete account
+            </button>
 
-            <DeleteAccountModal open={confirmOpen} onClose={() => setConfirmOpen(false)} />
+            <ConfirmModal
+              open={confirmOpen}
+              title="Delete account?"
+              description="This action cannot be undone."
+              confirmText="Delete"
+              cancelText="Cancel"
+              onCancel={() => setConfirmOpen(false)}
+              onConfirm={() => {
+                setConfirmOpen(false);
+              }}
+            />
           </Panel>
         </div>
       </section>
-      {/* Theme Customizer Drawer */}
-      {isThemeDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          {/* Backdrop */}
-          <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-            onClick={() => setIsThemeDrawerOpen(false)}
-            aria-hidden="true"
-          />
-          {/* Drawer Panel */}
-          <div
-            className="relative w-full max-w-sm bg-cream p-6 shadow-[-10px_0_30px_rgba(0,0,0,0.3)] h-full overflow-y-auto border-l-4 border-black flex flex-col"
-            role="dialog"
-            aria-modal="true"
-          >
-            <div className="flex items-center justify-between border-b-2 border-black pb-4 mb-6">
-              <h2 className="font-display text-2xl font-bold uppercase tracking-tight text-black">
-                Theme Customizer
-              </h2>
-              <button
-                type="button"
-                onClick={() => setIsThemeDrawerOpen(false)}
-                className="neu-border flex h-8 w-8 items-center justify-center bg-white text-black hover:bg-black hover:text-white transition-colors"
-                aria-label="Close customizer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="space-y-8 flex-1">
-              <div className="space-y-4">
-                <div className="flex justify-between items-center">
-                  <label className="eyebrow font-bold text-black">Border Thickness</label>
-                  <span className="font-mono font-bold bg-white px-2 py-1 neu-border text-xs text-black">
-                    {borderThickness}px
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="1"
-                  max="12"
-                  value={borderThickness}
-                  onChange={handleBorderThicknessChange}
-                  className="w-full cursor-pointer accent-black"
-                />
-              </div>
-
-              <div className="space-y-4">
-                <div className="flex justify-between items-center">
-                  <label className="eyebrow font-bold text-black">Border Radius</label>
-                  <span className="font-mono font-bold bg-white px-2 py-1 neu-border text-xs text-black">
-                    {borderRadius}px
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="40"
-                  value={borderRadius}
-                  onChange={handleBorderRadiusChange}
-                  className="w-full cursor-pointer accent-black"
-                />
-              </div>
-            </div>
-
-            <div className="pt-6 border-t-2 border-black mt-auto">
-              <button
-                type="button"
-                onClick={() => {
-                  setBorderThickness(4);
-                  setBorderRadius(8);
-                  document.documentElement.style.setProperty("--border-thickness", "4px");
-                  document.documentElement.style.setProperty("--border-radius", "8px");
-                  localStorage.removeItem("theme-border-thickness");
-                  localStorage.removeItem("theme-border-radius");
-                }}
-                className="w-full neu-border neu-press bg-white text-black px-4 py-3 font-mono text-sm font-bold uppercase hover:bg-gray-100"
-              >
-                Reset to Default
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </SiteShell>
   );
 }
@@ -1297,6 +684,43 @@ function Panel({
   );
 }
 
+function uploadFileWithProgress(
+  supabaseUrl: string,
+  accessToken: string,
+  bucket: string,
+  path: string,
+  file: File,
+  onProgress: (percent: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${supabaseUrl}/storage/v1/object/${bucket}/${path}`);
+    xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    xhr.setRequestHeader("x-upsert", "true");
+    xhr.setRequestHeader("Content-Type", file.type);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(new Error(`Upload failed with status ${xhr.status}`));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error("Upload failed due to a network error"));
+    };
+
+    xhr.send(file);
+  });
+}
+
 // Renders the 5 predefined gradient swatches. Clicking one updates the form
 // state immediately (so AvatarUpload's preview reflects it right away), and
 // the value is persisted to Supabase along with the rest of the profile
@@ -1311,7 +735,7 @@ function AvatarThemePicker({
   return (
     <div className="space-y-2 border-b-2 border-black pb-6">
       <p className="eyebrow font-bold">Avatar theme</p>
-      <p className="font-mono text-xs text-muted-foreground">
+      <p className="font-mono text-xs text-gray-500 dark:text-gray-300">
         Pick a gradient background to use when you don&apos;t have a custom photo.
       </p>
       <div className="flex flex-wrap gap-3 pt-1">
@@ -1338,12 +762,27 @@ function AvatarThemePicker({
   );
 }
 
+// Formats a byte count as a short human-readable size, e.g. "482 KB" / "1.3 MB".
+// Used by the drag-and-drop zone below to show the selected file's details.
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function AvatarUpload({ name, avatarTheme }: { name: string; avatarTheme?: AvatarThemeId | "" }) {
   const supabaseRef = useRef(createClient());
   const supabase = supabaseRef.current;
   const [preview, setPreview] = useState<string | null>(null);
   const [imageError, setImageError] = useState(false);
-  const [initials, setInitials] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<{ name: string; size: number } | null>(null);
+  // Counts nested dragenter/dragleave events so the highlighted state doesn't
+  // flicker off when the pointer passes over a child element of the drop zone.
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -1373,42 +812,159 @@ function AvatarUpload({ name, avatarTheme }: { name: string; avatarTheme?: Avata
     };
   }, [supabase]);
 
-  useEffect(() => {
-    if (name) {
-      setInitials(
-        name
-          .split(" ")
-          .filter(Boolean)
-          .map((part) => part[0])
-          .join("")
-          .slice(0, 2)
-          .toUpperCase(),
-      );
-    }
-  }, [name]);
+  const initials = name
+    .split(" ")
+    .filter(Boolean)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
+  // Only fall back to a gradient when there's no uploaded photo to show.
+  // A real photo always takes priority over the theme.
   const showGradient = (!preview || imageError) && !!avatarTheme;
   const gradientClass = AVATAR_THEMES.find((theme) => theme.id === avatarTheme)?.gradient;
   const backgroundClass = showGradient && gradientClass ? gradientClass : "bg-lime";
 
-  async function handleUploaded(url: string) {
-    setPreview(url);
+  // Shared validation + upload pipeline used by both the click-to-browse
+  // input and the drag-and-drop zone below.
+  async function processFile(file: File) {
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+    if (!allowedTypes.includes(file.type)) {
+      toast.error("Only JPG, PNG and WEBP images are allowed.");
+      return;
+    }
+
+    const maxSize = 2 * 1024 * 1024;
+
+    if (file.size > maxSize) {
+      toast.error("Image must be under 2 MB.");
+      return;
+    }
+
+    setSelectedFile({ name: file.name, size: file.size });
+    setUploading(true);
+
+    // Show an immediate local preview while compression/upload run in the background.
+    const localPreviewUrl = URL.createObjectURL(file);
+    setPreview(localPreviewUrl);
     setImageError(false);
 
+    try {
+      const avatarUrl = await uploadAvatar(file);
+
+      if (avatarUrl) {
+        setPreview(avatarUrl);
+        setImageError(false);
+        toast.success("Profile picture updated.");
+      }
+    } catch (error) {
+      console.error(error);
+      toast.error("Failed to upload avatar.");
+    } finally {
+      setUploading(false);
+      setUploadProgress(null);
+      setSelectedFile(null);
+      URL.revokeObjectURL(localPreviewUrl);
+      if (inputRef.current) {
+        inputRef.current.value = "";
+      }
+    }
+  }
+
+  async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    await processFile(file);
+  }
+
+  function handleDragEnter(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (uploading) return;
+    dragDepthRef.current += 1;
+    if (event.dataTransfer.types.includes("Files")) {
+      setIsDragging(true);
+    }
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    // Required so the browser allows a drop here instead of opening the file.
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragging(false);
+    }
+  }
+
+  async function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+    if (uploading) return;
+
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    await processFile(file);
+  }
+
+  async function uploadAvatar(file: File): Promise<string | undefined> {
     const {
       data: { user },
     } = await supabase.auth.getUser();
-    if (!user) return;
+
+    if (!user) {
+      toast.error("Please sign in first.");
+      return;
+    }
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    if (!session) {
+      toast.error("Session expired. Please sign in again.");
+      return;
+    }
+
+    const supabaseUrl = getSupabaseUrl();
+    const extension = file.name.split(".").pop()?.toLowerCase() ?? "jpg";
+    const filePath = `${user.id}/${crypto.randomUUID()}.${extension}`;
+
+    await uploadFileWithProgress(
+      supabaseUrl,
+      session.access_token,
+      "avatars",
+      filePath,
+      file,
+      setUploadProgress,
+    );
+    setUploadProgress(null);
+
+    const {
+      data: { publicUrl },
+    } = supabase.storage.from("avatars").getPublicUrl(filePath);
 
     const { error: updateError } = await supabase
       .from("profiles")
-      .update({ avatar_url: url })
+      .update({
+        avatar_url: publicUrl,
+      })
       .eq("id", user.id);
 
     if (updateError) {
-      console.error(updateError);
-      toast.error("Failed to save profile picture.");
+      throw updateError;
     }
+
+    return publicUrl;
   }
 
   return (
@@ -1441,42 +997,77 @@ function AvatarUpload({ name, avatarTheme }: { name: string; avatarTheme?: Avata
           <p className="eyebrow font-bold text-black">Profile picture</p>
         </div>
 
-        <ImageCropUpload
-          aspect={1}
-          bucket="avatars"
-          value={preview ?? undefined}
-          onUploaded={handleUploaded}
-          accept="image/jpeg,image/png,image/webp"
-          maxSizeBytes={2 * 1024 * 1024}
-          label="profile picture"
-          hint="JPG, PNG or WEBP · Max 2 MB · Square images look best"
-        />
+        {/* Neubrutalist drag-and-drop zone — replaces the raw <input type="file"> trigger */}
+        <div
+          onClick={() => !uploading && inputRef.current?.click()}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if ((event.key === "Enter" || event.key === " ") && !uploading) {
+              event.preventDefault();
+              inputRef.current?.click();
+            }
+          }}
+          aria-label="Upload profile picture. Click to browse, or drag and drop an image."
+          className={`neu-border flex cursor-pointer flex-col items-center justify-center gap-1.5 border-2 border-dashed p-5 text-center transition-colors duration-150 ${
+            uploading
+              ? "cursor-not-allowed border-black bg-gray-100 opacity-70"
+              : isDragging
+                ? "border-black bg-lime/40 scale-[1.01]"
+                : "border-black bg-white hover:bg-cream"
+          }`}
+        >
+          {uploading ? (
+            <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+          ) : (
+            <UploadCloud className="h-6 w-6" aria-hidden="true" />
+          )}
+          <p className="font-mono text-xs font-bold uppercase">
+            {uploading
+              ? "Uploading..."
+              : isDragging
+                ? "Drop to upload"
+                : "Drag & drop or click to upload"}
+          </p>
+          <p className="font-mono text-[10px] text-gray-500 dark:text-gray-400">
+            JPG, PNG or WEBP · Max 2 MB · Square images look best
+          </p>
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+        </div>
+
+        {/* Selected file name + size preview */}
+        {selectedFile && (
+          <div className="neu-border flex items-center justify-between gap-3 bg-white px-3 py-2 font-mono text-xs">
+            <span className="flex items-center gap-2 truncate">
+              <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate" title={selectedFile.name}>
+                {selectedFile.name}
+              </span>
+            </span>
+            <span className="shrink-0 font-bold text-gray-600 dark:text-gray-300">
+              {formatFileSize(selectedFile.size)}
+            </span>
+          </div>
+        )}
+
+        {uploadProgress !== null && (
+          <div className="w-full space-y-1">
+            <Progress value={uploadProgress} className="h-2" />
+            <p className="font-mono text-xs text-gray-500 dark:text-gray-300">{uploadProgress}%</p>
+          </div>
+        )}
       </div>
     </div>
-  );
-}
-function ThemeToggle({
-  theme,
-  setTheme,
-}: {
-  theme: "light" | "dark" | "system" | "high-contrast";
-  setTheme: (theme: "light" | "dark" | "system" | "high-contrast") => void;
-}) {
-  const isDark =
-    theme === "dark" ||
-    (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-
-  const handleToggle = (checked: boolean) => {
-    setTheme(checked ? "dark" : "light");
-  };
-
-  return (
-    <Switch
-      checked={isDark}
-      onCheckedChange={handleToggle}
-      aria-label="Toggle dark mode"
-      className="data-[state=checked]:bg-black data-[state=unchecked]:bg-gray-200 h-7 w-14 [&>span]:h-5 [&>span]:w-5 data-[state=checked]:[&>span]:translate-x-7 data-[state=unchecked]:[&>span]:translate-x-1 border-2 border-black"
-    />
   );
 }
 
